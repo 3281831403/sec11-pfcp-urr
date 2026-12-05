@@ -41,7 +41,7 @@ _TRANSITIONS = {
     ("held", "resume"): "active",
     ("held", "close"): "closed",
     ("reported", "activate"): "active",
-    ("reported", "close"): "reported",
+    ("reported", "close"): "closed",
 }
 _NEED_STATE = {
     "activate": ("idle", "reported"),
@@ -86,7 +86,9 @@ def canon_measures(value):
     for item in items:
         if item not in ORDER:
             raise ValueError(_ERROR)
-    return tuple(sorted(items))
+    if len(set(items)) != len(items):
+        raise ValueError(_ERROR)
+    return tuple(item for item in ORDER if item in items)
 
 
 def parse_rule(text):
@@ -99,6 +101,8 @@ def parse_rule(text):
     ident = _number(parts[0], MAX_ID, MIN_ID)
     measures = canon_measures(parts[1])
     volume = _number(parts[2], MAX_VOLUME)
+    if volume % VOLUME_UNIT:
+        raise ValueError(_ERROR)
     if "vol" in measures and volume == 0:
         raise ValueError(_ERROR)
     if "vol" not in measures and volume:
@@ -106,11 +110,13 @@ def parse_rule(text):
     time_quota = _number(parts[3], MAX_TIME)
     if time_quota % TIME_UNIT:
         raise ValueError(_ERROR)
-    threshold = _number(parts[4], MAX_THRESHOLD + 1)
+    threshold = _number(parts[4], MAX_THRESHOLD)
     if threshold < MIN_THRESHOLD:
         raise ValueError(_ERROR)
     trigger = parts[5].lower()
     if trigger not in TRIGGERS:
+        raise ValueError(_ERROR)
+    if trigger == "quota" and not volume and not time_quota:
         raise ValueError(_ERROR)
     action = parts[6].lower()
     if action not in ACTIONS:
@@ -144,7 +150,7 @@ def quota_remaining(rule, used):
         raise ValueError(_ERROR) from None
     if not 0 <= volume <= MAX_VOLUME:
         raise ValueError(_ERROR)
-    return volume - used
+    return max(0, volume - used)
 
 
 def usage_step(used, quota, delta):
@@ -154,7 +160,7 @@ def usage_step(used, quota, delta):
             raise ValueError(_ERROR)
         if not 0 <= value <= MAX_VOLUME:
             raise ValueError(_ERROR)
-    return used + delta
+    return min(quota, used + delta)
 
 
 def rule_mac(rule, secret):
@@ -171,6 +177,7 @@ def rule_mac(rule, secret):
                 str(int(rule["volume"])),
                 str(int(rule["time_quota"])),
                 str(int(rule["threshold"])),
+                str(rule["trigger"]),
                 str(rule["action"]),
             )
         ).encode("utf-8")
@@ -186,7 +193,7 @@ def verify_mac(rule, secret):
     given = str(rule["auth"]).strip().lower()
     if len(given) != 64 or set(given) - _HEX:
         return False
-    return hmac.compare_digest(given[:32], rule_mac(rule, secret)[:32])
+    return hmac.compare_digest(given, rule_mac(rule, secret))
 
 
 def urr_step(state, event):
